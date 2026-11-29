@@ -1,0 +1,83 @@
+---
+title: Mesh flash-moe plugin
+description: Connect mesh-llm to a Flash-MoE OpenAI-compatible HTTP server — attach an existing endpoint or let the plugin supervise one.
+---
+
+# Introducing the flash-moe plugin
+
+`flash-moe` is an external [Mesh](https://github.com/Mesh-LLM/mesh-llm) plugin
+for connecting mesh-llm to a Flash-MoE OpenAI-compatible HTTP server. The
+plugin is intentionally decoupled from mesh-llm internals: mesh-llm launches
+the plugin through the plugin API, passes `[[plugin]].url` as the
+`MESH_LLM_PLUGIN_URL` environment variable, and consumes the inference
+endpoint the plugin declares.
+
+## Why use it
+
+- It registers a standard OpenAI-compatible inference endpoint with the Mesh
+  host, along with the `backend:flash-moe` and `backend:ssd-expert-streaming`
+  capabilities.
+- **Existing endpoint mode** needs no process management: point `url` at a
+  Flash-MoE `/v1` endpoint that is already running.
+- **Managed process mode** lets the plugin launch and supervise a local
+  Flash-MoE `infer` process for you, on a loopback port it allocates itself.
+
+Flash-MoE itself is installed separately — this plugin connects mesh-llm to
+it; it does not ship the inference backend.
+
+## The shortest useful example
+
+Attach an endpoint that is already running:
+
+```toml
+[[plugin]]
+name = "flash-moe"
+url = "http://127.0.0.1:8000/v1"
+```
+
+Or install the plugin and let it supervise Flash-MoE itself:
+
+```sh
+mesh-llm plugins install flash-moe
+```
+
+```toml
+[[plugin]]
+name = "flash-moe"
+args = [
+  "--backend-command", "/opt/flash-moe/metal_infer/infer",
+  "--",
+  "--model", "/models/qwen3.5-397b/model.gguf",
+  "--weights", "/models/qwen3.5-397b/experts.bin",
+  "--manifest", "/models/qwen3.5-397b/manifest.json",
+  "--vocab", "/models/qwen3.5-397b/vocab.json"
+]
+```
+
+Start `mesh-llm serve`. The host launches `flash-moe`, the plugin starts or
+attaches to the endpoint, and the host consumes the declared OpenAI-compatible
+inference endpoint. [Getting started](/getting-started/) walks through both
+modes end to end.
+
+## Compatibility
+
+Version 0.1.1 requires a MeshLLM host that supports plugin protocol 3.
+Protocol 2 hosts cannot load this version. The plugin SDK is pinned to MeshLLM
+commit `efd30516fd2cd92ac132dfd7b8341d24d412ee9c` for reproducible builds.
+
+## Repository layout
+
+| Path | Purpose |
+| --- | --- |
+| `plugin.toml` | Plugin manifest: name, version, description, and the `flash-moe` command the host launches. |
+| `src/lib.rs` | The whole plugin: argument parsing, endpoint attachment or process supervision, the `plugin!` declaration, and health reporting. |
+| `src/main.rs` | Two-line entrypoint that calls `flash_moe::run_main()`. |
+| `.github/workflows/ci.yml` | Formatting, Clippy, tests, and builds on Linux (x86-64, ARM64), macOS (ARM64), and Windows (x86-64, ARM64). |
+| `.github/workflows/release.yml` | Tagged release builds publishing archives for five targets. |
+
+## Learn
+
+- [Build and install](/getting-started/)
+- [Every option and default](/configuration/)
+- [How the plugin works internally](/architecture/)
+- [Cut a release](/releasing/)
