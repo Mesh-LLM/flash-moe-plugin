@@ -1,10 +1,14 @@
+mod endpoint_settings;
+
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
 use mesh_llm_plugin::{
-    PluginMetadata, PluginRuntime, PluginStartupPolicy, capability, plugin_server_info,
+    Plugin, PluginContext, PluginError, PluginInitializeRequest, PluginMetadata, PluginResult,
+    PluginRuntime, PluginStartupPolicy, SimplePlugin, async_trait, capability, plugin_server_info,
+    proto,
 };
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
@@ -17,7 +21,7 @@ const INSTALL_HINT: &str = "Install Flash-MoE separately and pass \
                            `--backend-command <path-to-infer> -- <backend args...>`, \
                            or configure `url` for an already-running Flash-MoE /v1 endpoint.";
 
-#[derive(Debug, Parser)]
+#[derive(Clone, Debug, Parser)]
 struct Args {
     #[arg(long, env = "MESH_LLM_PLUGIN_URL")]
     url: Option<String>,
@@ -215,7 +219,7 @@ fn build_plugin_from_config(name: String, config: FlashMoeConfig) -> mesh_llm_pl
 
     mesh_llm_plugin::plugin! {
         metadata: PluginMetadata::new(
-            name,
+            name.clone(),
             VERSION,
             plugin_server_info(
                 "mesh-flash-moe",
@@ -236,6 +240,7 @@ fn build_plugin_from_config(name: String, config: FlashMoeConfig) -> mesh_llm_pl
             capability("backend:flash-moe"),
             capability("backend:ssd-expert-streaming"),
         ],
+        config: [endpoint_settings::url_schema(&name)],
         inference: [
             inference_endpoint,
         ],
@@ -255,17 +260,114 @@ fn build_plugin(name: String, args: Args) -> Result<mesh_llm_plugin::SimplePlugi
     Ok(build_plugin_from_config(name, config))
 }
 
+#[derive(Clone)]
+struct EndpointPlugin {
+    name: String,
+    args: Args,
+    plugin: Option<SimplePlugin>,
+}
+
+#[async_trait]
+impl Plugin for EndpointPlugin {
+    fn plugin_id(&self) -> &str {
+        &self.name
+    }
+
+    fn plugin_version(&self) -> String {
+        VERSION.to_owned()
+    }
+
+    fn server_info(&self) -> rmcp::model::ServerConfig {
+        self.plugin
+            .as_ref()
+            .map(Plugin::server_info)
+            .unwrap_or_default()
+    }
+
+    fn capabilities(&self) -> Vec<String> {
+        self.plugin
+            .as_ref()
+            .map(Plugin::capabilities)
+            .unwrap_or_default()
+    }
+
+    fn manifest(&self) -> Option<proto::PluginManifest> {
+        self.plugin
+            .as_ref()
+            .and_then(Plugin::manifest)
+            .or_else(|| Some(endpoint_settings::package_manifest(&self.name)))
+    }
+
+    async fn initialize(
+        &mut self,
+        request: PluginInitializeRequest,
+        _context: &mut PluginContext<'_>,
+    ) -> PluginResult<()> {
+        if self.plugin.is_some() {
+            return Err(PluginError::invalid_request(
+                "endpoint is already initialized",
+            ));
+        }
+        let url = endpoint_settings::configured_url(&request.settings_json)
+            .map_err(|error| PluginError::invalid_request(error.to_string()))?;
+        let mut args = self.args.clone();
+        args.url = url.or(args.url);
+        self.plugin = Some(
+            build_plugin(self.name.clone(), args)
+                .map_err(|error| PluginError::invalid_request(error.to_string()))?,
+        );
+        Ok(())
+    }
+
+    async fn on_initialized(&mut self, context: &mut PluginContext<'_>) -> Result<()> {
+        self.plugin
+            .as_mut()
+            .context("endpoint is not initialized")?
+            .on_initialized(context)
+            .await
+    }
+
+    async fn health(&mut self, context: &mut PluginContext<'_>) -> Result<String> {
+        self.plugin
+            .as_mut()
+            .context("endpoint is not initialized")?
+            .health(context)
+            .await
+    }
+}
+
 async fn run_plugin(name: String, args: Args) -> Result<()> {
-    PluginRuntime::run(build_plugin(name, args)?).await
+    PluginRuntime::run(EndpointPlugin {
+        name,
+        args,
+        plugin: None,
+    })
+    .await
 }
 
 pub fn run_main() -> i32 {
+    let name =
+        std::env::var("MESH_LLM_PLUGIN_NAME").unwrap_or_else(|_| DEFAULT_PLUGIN_ID.to_owned());
+    if std::env::args().nth(1).as_deref() == Some("--print-package-manifest") {
+        return match mesh_llm_plugin::package_manifest_json(&endpoint_settings::package_manifest(
+            &name,
+        )) {
+            Ok(json) => {
+                println!("{json}");
+                0
+            }
+            Err(error) => {
+                eprintln!("{error:#}");
+                1
+            }
+        };
+    }
     let args = Args::parse();
     let mut builder = tokio::runtime::Builder::new_multi_thread();
     builder.enable_all();
     let runtime = builder.build().expect("build tokio runtime");
     runtime.block_on(async move {
-        match run_plugin(DEFAULT_PLUGIN_ID.to_string(), args).await {
+        match run_plugin(name, args).await {
             Ok(()) => 0,
             Err(err) => {
                 eprintln!("{err:#}");
