@@ -402,7 +402,11 @@ dependencies = [
  "clap",
  "mesh-llm-plugin",
  "reqwest",
+ "rmcp",
+ "serde",
+ "serde_json",
  "tokio",
+ "url",
 ]
 
 [[package]]
