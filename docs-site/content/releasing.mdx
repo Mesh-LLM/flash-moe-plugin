@@ -1,0 +1,69 @@
+---
+title: Releasing
+description: CI, tagged releases, cross-platform archives, and recovery of interrupted releases.
+---
+
+# Releasing
+
+Two GitHub Actions workflows ship with the plugin.
+
+## CI
+
+[`.github/workflows/ci.yml`](https://github.com/Mesh-LLM/flash-moe-plugin/blob/main/.github/workflows/ci.yml)
+runs on every pull request and push to `main`, on five runners: Linux x86-64
+(`ubuntu-latest`), Linux ARM64 (`ubuntu-24.04-arm`), macOS ARM64
+(`macos-15`), Windows x86-64 (`windows-latest`), and Windows ARM64
+(`windows-11-arm`). Each job checks formatting (`cargo fmt --all -- --check`),
+runs Clippy with warnings denied (`cargo clippy --all-targets --locked -- -D
+warnings`), tests (`cargo test --locked`), and builds (`cargo build
+--locked`).
+
+## Release
+
+Push a `v*` tag from a validated commit and
+[`.github/workflows/release.yml`](https://github.com/Mesh-LLM/flash-moe-plugin/blob/main/.github/workflows/release.yml)
+builds, tests (`cargo test --release --locked`), and packages five targets:
+
+| Target | Runner | Archive |
+| --- | --- | --- |
+| `linux-x86_64` | `ubuntu-latest` | `.tar.gz` |
+| `linux-aarch64` | `ubuntu-24.04-arm` | `.tar.gz` |
+| `macos-aarch64` | `macos-15` | `.tar.gz` |
+| `windows-x86_64` | `windows-latest` | `.zip` |
+| `windows-aarch64` | `windows-11-arm` | `.zip` |
+
+macOS archives always build on the ARM64 `macos-15` runner.
+
+## Archives
+
+Each target publishes two archives to the GitHub release, using the same
+contract as `Mesh-LLM/blackboard`:
+
+- `flash-moe-<target>.tar.gz` or `.zip` — stable name
+- `flash-moe-<version>-<target>.tar.gz` or `.zip` — versioned name
+
+Each archive contains:
+
+- `flash-moe/flash-moe`
+- `flash-moe/plugin.toml`
+
+An extracted directory therefore works as-is: point `[[plugin]]` at the
+installed plugin, or run `mesh-llm plugins install Mesh-LLM/flash-moe` and let
+the host handle it.
+
+## Recovering an interrupted release
+
+If a release was interrupted before assets were published, select the
+reviewed `main` branch in the `Release` workflow and enter the existing
+version tag (for example `v0.1.1`). The selected branch supplies the workflow;
+builds check out `refs/tags/<version>`. Before running it manually, confirm
+the tag still points to the validated commit and no release assets have been
+published.
+
+## Checklist for a release
+
+1. Bump the version in `plugin.toml` and `Cargo.toml` together.
+2. Get CI green on the release commit.
+3. Tag and push: `git tag v0.1.2 && git push origin v0.1.2`.
+4. Watch the Release workflow; all five targets must go green.
+5. Confirm the release page lists both archive names per target.

@@ -1,0 +1,75 @@
+---
+title: Configuration
+description: Every flash-moe option, accepted value, and default, checked against the plugin source.
+---
+
+# Configuration
+
+Everything the plugin does is controlled by one `[[plugin]]` table in the
+mesh-llm configuration. There are two mutually exclusive modes: attach a
+running endpoint with `url`, or supervise a backend with `--backend-command`
+in `args`.
+
+## The plugin manifest
+
+The host launches whatever `command` names in
+[`plugin.toml`](https://github.com/Mesh-LLM/flash-moe-plugin/blob/main/plugin.toml):
+
+```toml
+name = "flash-moe"
+version = "0.1.1"
+description = "Flash-MoE inference endpoint plugin for mesh-llm."
+command = "flash-moe"
+```
+
+The `[[plugin]]` table name in your mesh-llm configuration must be
+`flash-moe` to match.
+
+## Options
+
+| Option | Where it goes | Meaning |
+| --- | --- | --- |
+| `url` | `[[plugin]].url` | Base URL of an already-running Flash-MoE OpenAI-compatible server, for example `http://127.0.0.1:8000/v1`. Passed to the plugin as the `MESH_LLM_PLUGIN_URL` environment variable (the `--url` flag reads it). |
+| `args` | `[[plugin]].args` | Plugin arguments. `--backend-command <path>` selects managed process mode; everything after a bare `--` is passed to the backend verbatim. |
+
+### Plugin flags
+
+| Flag | Meaning |
+| --- | --- |
+| `--url <base-url>` | Attach an existing endpoint. Also read from the `MESH_LLM_PLUGIN_URL` environment variable. The value is trimmed and trailing slashes are stripped. |
+| `--backend-command <path>` | Launch and supervise this executable as the Flash-MoE backend. |
+| `-- <backend args...>` | Everything after the separator is forwarded to the backend unchanged. |
+
+### Rules and defaults
+
+- `--backend-command` and `--url` are **mutually exclusive**; passing both
+  fails with `flash-moe plugin accepts either --backend-command or --url, not
+  both`.
+- Passing neither fails with a hint to install Flash-MoE separately and either
+  configure `url` or pass `--backend-command`.
+- Managed mode **forbids `--serve`** (and `--serve=<port>`) in backend args —
+  the plugin owns the port.
+- Managed mode allocates an ephemeral loopback port by binding
+  `127.0.0.1:0`, then appends `--serve <port>` to the backend args. The
+  endpoint address is `http://127.0.0.1:<port>/v1`.
+- The health probe waits at most **1 second** for the backend's `/health`
+  route.
+- There are no other knobs: no timeouts to tune, no retry counts, no
+  alternative health paths.
+
+## What the host sees
+
+The plugin declares these capabilities:
+`endpoint:inference`, `endpoint:inference/openai_compatible`,
+`backend:flash-moe`, and `backend:ssd-expert-streaming`. It registers one
+inference endpoint with id `flash-moe`, speaking the `openai_compatible`
+protocol with streaming supported:
+
+| Mode | Endpoint address | Ownership |
+| --- | --- | --- |
+| Existing endpoint | Your `url`, normalized | Attached (`managed_by_plugin` false) |
+| Managed process | `http://127.0.0.1:<port>/v1` | Owned and supervised by the plugin |
+
+For the authoritative list, see the manifest tables in
+[`src/lib.rs`](https://github.com/Mesh-LLM/flash-moe-plugin/blob/main/src/lib.rs)
+and the tests that pin this behavior.
