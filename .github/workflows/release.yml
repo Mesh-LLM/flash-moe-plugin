@@ -83,6 +83,7 @@ jobs:
           mkdir -p dist/flash-moe
           cp "target/release/${{ matrix.binary }}" dist/flash-moe/flash-moe
           cp plugin.toml dist/flash-moe/plugin.toml
+          dist/flash-moe/flash-moe --print-package-manifest > dist/flash-moe/plugin-manifest.json
           tar -czf "$stable_archive" -C dist flash-moe
           cp "$stable_archive" "$versioned_archive"
 
@@ -96,6 +97,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist/flash-moe | Out-Null
           Copy-Item "target/release/${{ matrix.binary }}" "dist/flash-moe/flash-moe.exe"
           Copy-Item plugin.toml "dist/flash-moe/plugin.toml"
+          & "dist/flash-moe/flash-moe.exe" --print-package-manifest | Set-Content -Encoding utf8NoBOM "dist/flash-moe/plugin-manifest.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Compress-Archive -Path "dist/flash-moe" -DestinationPath $stableArchive
           Copy-Item $stableArchive $versionedArchive
 
