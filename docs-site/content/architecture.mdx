@@ -1,0 +1,90 @@
+---
+title: How It Works
+description: What the plugin does internally — startup, process supervision, endpoint declaration, and health reporting — plus what commonly goes wrong.
+---
+
+# How it works
+
+The plugin is a small Rust binary: one entrypoint, one library file, no HTTP
+server of its own beyond what it supervises. Reading
+[`src/lib.rs`](https://github.com/Mesh-LLM/flash-moe-plugin/blob/main/src/lib.rs)
+end to end takes minutes.
+
+## Startup
+
+1. The Mesh host launches `flash-moe` (the `command` from `plugin.toml`) and
+   passes the plugin API connection plus configuration: `[[plugin]].url`
+   arrives as the `MESH_LLM_PLUGIN_URL` environment variable, `[[plugin]].args`
+   arrive as command-line arguments.
+2. `run_main()` parses the args with clap, builds the plugin with the
+   `plugin!` macro, and enters `PluginRuntime::run`, which keeps the
+   control-protocol connection to the host alive. The startup policy is
+   `PluginStartupPolicy::Any`, so the host may start the plugin at any time.
+3. In managed mode, the `on_initialized` hook starts the backend (see below);
+   in existing endpoint mode there is nothing to start.
+
+## Endpoint declaration
+
+The plugin registers one inference endpoint with id `flash-moe`:
+
+- **Managed mode** declares a provider endpoint at
+  `http://127.0.0.1:<port>/v1` flagged `managed_by_plugin` — the plugin owns
+  the process behind it.
+- **Existing endpoint mode** declares an attached OpenAI HTTP endpoint at your
+  normalized `url`, flagged `managed_by_plugin: false` — the plugin only
+  points at it.
+
+Both declare the `openai_compatible` protocol with streaming supported, plus
+the capabilities `endpoint:inference`,
+`endpoint:inference/openai_compatible`, `backend:flash-moe`, and
+`backend:ssd-expert-streaming`. The server metadata names the executable
+`mesh-flash-moe` and describes it as a Flash-MoE SSD expert streaming
+provider.
+
+## Managed process supervision
+
+In managed mode the plugin:
+
+1. Allocates a port by binding `127.0.0.1:0` and immediately dropping the
+   listener — an ephemeral loopback port, so concurrent plugins cannot
+   collide.
+2. Rejects any user-supplied `--serve` argument, then appends its own
+   `--serve <port>`.
+3. Spawns the backend with stdin and stdout discarded and **stderr inherited**
+   — backend logs go to the plugin's stderr — and sets `kill_on_drop`, so the
+   backend process is terminated when the plugin shuts down.
+4. Guards startup with a mutex: if the child already exited before readiness,
+   startup fails with `flash-moe exited before readiness: <status>`.
+
+## Health reporting
+
+The host polls the plugin's health hook:
+
+- **Existing endpoint mode** reports `external_url=<base url>` — healthy by
+  construction, since the plugin does not manage the process.
+- **Managed mode** first checks the child is still alive (an exited child
+  fails health with `flash-moe exited with <status>`), then GETs
+  `http://127.0.0.1:<port>/health` with a 1-second timeout. Success reports
+  `endpoint=http://127.0.0.1:<port>/v1`; a non-OK status or transport error
+  reports a `starting ...` line with the status code or error detail.
+
+On any fatal error the plugin prints the error chain to stderr and exits with
+status 1.
+
+## What commonly goes wrong
+
+- **Both modes at once** — `--backend-command` together with `url` is
+  rejected; pick one.
+- **Neither mode** — a missing `--backend-command` and `url` fails with a
+  hint naming both options.
+- **User-supplied `--serve`** — rejected; remove it and let the plugin pick
+  the port.
+- **Backend command not found or not executable** — the spawn fails at
+  startup with an error that includes the command path and an install hint.
+- **Backend exits during startup** — the plugin reports
+  `flash-moe exited before readiness` and the host sees an unhealthy plugin.
+- **Backend slow to bind `/health`** — health shows `starting ...` until the
+  route answers within the 1-second timeout; large model loads can take a
+  while, so expect a starting period on first launch.
+- **Protocol 2 host** — version 0.1.1 requires plugin protocol 3 and cannot
+  load under a protocol 2 host.

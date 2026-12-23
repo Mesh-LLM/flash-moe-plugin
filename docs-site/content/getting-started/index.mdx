@@ -1,0 +1,111 @@
+---
+title: Getting Started
+description: Install flash-moe, connect it to a running Flash-MoE endpoint, or let it supervise one for you.
+---
+
+# Getting started
+
+The plugin ships as a release archive or builds from source. Either way, you
+configure it under a `[[plugin]]` table in your mesh-llm configuration.
+
+## Install
+
+The usual route installs it through the host:
+
+```sh
+mesh-llm plugins install flash-moe
+```
+
+You can also install directly from GitHub:
+
+```sh
+mesh-llm plugins install Mesh-LLM/flash-moe
+```
+
+To build from source instead:
+
+```sh
+cargo build --locked
+```
+
+## Check compatibility first
+
+Version 0.1.1 requires a MeshLLM host that supports plugin protocol 3.
+Protocol 2 hosts cannot load this version — upgrade the host before installing
+this plugin version. The plugin SDK is pinned to MeshLLM commit
+`efd30516fd2cd92ac132dfd7b8341d24d412ee9c`, so a given plugin version builds
+against one known host revision.
+
+## Existing endpoint mode
+
+If Flash-MoE is already running, attach the endpoint — no backend command
+needed:
+
+```toml
+[[plugin]]
+name = "flash-moe"
+url = "http://127.0.0.1:8000/v1"
+```
+
+mesh-llm hands `url` to the plugin as the `MESH_LLM_PLUGIN_URL` environment
+variable. The plugin trims the value and strips any trailing slash, then
+registers the endpoint as an attached OpenAI-compatible endpoint that the
+plugin does not own.
+
+## Managed process mode
+
+To let the plugin supervise a local Flash-MoE `infer` process, pass the
+backend command and backend args to the plugin:
+
+```toml
+[[plugin]]
+name = "flash-moe"
+args = [
+  "--backend-command", "/opt/flash-moe/metal_infer/infer",
+  "--",
+  "--model", "/models/qwen3.5-397b/model.gguf",
+  "--weights", "/models/qwen3.5-397b/experts.bin",
+  "--manifest", "/models/qwen3.5-397b/manifest.json",
+  "--vocab", "/models/qwen3.5-397b/vocab.json"
+]
+```
+
+Everything after the bare `--` separator is passed through to the Flash-MoE
+backend verbatim. The plugin allocates a local port and appends:
+
+```text
+--serve <port>
+```
+
+Do not pass `--serve` in backend args — the plugin owns it and rejects
+configurations that try to set it. Flash-MoE itself must be installed
+separately; the plugin only launches whatever command you name.
+
+## Verify it works
+
+Start `mesh-llm serve`. On startup the host launches `flash-moe`, the plugin
+declares its endpoint, and the host polls health:
+
+- In existing endpoint mode, health reports `external_url=<your url>`.
+- In managed mode, health reports `endpoint=http://127.0.0.1:<port>/v1` once
+  the backend's `/health` route answers within one second; before that it
+  reports a `starting ...` status line.
+
+If the backend command is missing or exits early, the plugin fails with an
+error that names the problem — see [How it works](/architecture/#what-commonly-goes-wrong).
+
+## What commonly goes wrong
+
+- **Protocol 2 host:** the plugin fails to load; move to a protocol 3 host.
+- **Passing `--serve` yourself:** rejected — remove it from backend args; the
+  plugin appends its own port.
+- **Relative backend command paths:** the backend is spawned as a child
+  process, so use an absolute path like `/opt/flash-moe/metal_infer/infer`.
+- **Backend not installed:** the plugin connects to Flash-MoE but does not
+  bundle it; install Flash-MoE separately and point `--backend-command` at its
+  `infer` executable.
+
+## Where the exact options live
+
+[Configuration](/configuration/) lists every option, accepted value, and
+default, cross-checked against the plugin source.
